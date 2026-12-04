@@ -93,6 +93,26 @@ def test_bounded_context_discloses_overflow_and_body_truncation(tmp_path):
     assert len(json.dumps(evidence, ensure_ascii=False)) <= 2048
 
 
+def test_verbose_latest_email_does_not_starve_link_dedup_signal(tmp_path):
+    # Regression: a verbose latest-email body must not crowd out the previously-mentioned-links set,
+    # which is the signal property agents use to classify a listing as NEW vs previously-reported.
+    history = ConversationLog(tmp_path / "history.db")
+    # Older sends carry a large link history; the sentinel sits in the very first (oldest) send, so it is
+    # the first link dropped once the budget is starved by reserving the body ahead of the links.
+    sentinel = "https://example.com/flat/sentinel"
+    urls = [sentinel] + [f"https://example.com/listing?id={i}" for i in range(107)]
+    for start in range(0, len(urls), 4):
+        record_email(history, " ".join(urls[start:start + 4]))
+    # The latest send is a long recap whose body would, if reserved first, consume the link budget.
+    record_email(history, "word " * 3600)
+    evidence = delivery_history(history.execution_events, "owner@example.com")
+    seen = {record["url"] for record in evidence["previously_mentioned_links"]}
+    assert evidence["latest_email"]["body_truncated"]  # the verbose body yields budget instead of links
+    assert not evidence["links_truncated"]             # the full link history is retained
+    assert sentinel in seen                            # even the oldest dedup link survives
+    assert len(json.dumps(evidence, ensure_ascii=False)) <= 24000
+
+
 @pytest.mark.asyncio
 async def test_executor_injects_same_agent_delivery_evidence(tmp_path):
     history = ConversationLog(tmp_path / "owner/homey/history.db")
