@@ -115,7 +115,9 @@ def test_cardea_registry_loads_descriptors_and_entry_points(tmp_path: Path) -> N
         target.write_bytes(path.read_bytes())
         os.chmod(target, 0o600)
     registry = CARDEA.Registry.load(tmp_path)
-    assert set(registry.descriptors) == set(EXPECTED)
+    # Newer Cardea also registers its own built-in operations (board.*, records.*, ...),
+    # so require every Telos operation rather than an exact set.
+    assert set(EXPECTED) <= set(registry.descriptors)
     assert registry.reconciler("mail.send") is not None
     first = registry.scope_key("mail.send", "telos-owner", "slot-1", {"to": "a@example.com", "subject": "x", "body": "y"})
     reworded = registry.scope_key("mail.send", "telos-owner", "slot-1", {"to": "a@example.com", "subject": "z", "body": "w"})
