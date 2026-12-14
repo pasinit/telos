@@ -10,8 +10,8 @@ from telos.services.routine_delivery_history import delivery_history, email_link
 from telos.services.routine_execution import RoutineExecutor
 
 
-def record_email(history, body, *, recipient="owner@example.com", error=False, confirmed=True, failed_turn=False):
-    turn = history.append("daily", "Email sent", "prompt", is_routine=True)
+def record_email(history, body, *, recipient="owner@example.com", error=False, confirmed=True, failed_turn=False, routine="daily"):
+    turn = history.append(routine, "Email sent", "prompt", is_routine=True)
     history.execution_events.append(turn, "tool_call", {
         "name": "send_email", "call_id": "send", "input": {"to": recipient, "subject": "Recap", "body": body},
     })
@@ -43,6 +43,25 @@ def test_scheduler_failure_notices_and_unknown_delivery_are_excluded(tmp_path):
             "to": "owner@example.com", "body": "recap", "status": status,
         })
     assert len(history.execution_events.recent_email_deliveries("owner@example.com")) == 1
+
+
+def test_deliveries_scope_to_one_routine_sharing_a_recipient(tmp_path):
+    # One agent, two routines, one recipient and one history.db: a routine must
+    # see only its own sends, not a sibling routine's (homey's W1/W2 2-bed vs
+    # Zone 1-2 loft cross-contamination).
+    history = ConversationLog(tmp_path / "history.db")
+    record_email(history, "W1/W2 flat https://example.com/flat/1", routine="2-bed Marylebone search")
+    record_email(history, "Loft https://example.com/flat/2", routine="Zone 1-2 loft search")
+    events = history.execution_events
+    # Unscoped (no routine identity) still returns every delivery to the recipient.
+    assert [r["body"] for r in events.recent_email_deliveries("owner@example.com")] == [
+        "Loft https://example.com/flat/2", "W1/W2 flat https://example.com/flat/1"]
+    scoped = events.recent_email_deliveries("owner@example.com", routine_description="Zone 1-2 loft search")
+    assert [r["body"] for r in scoped] == ["Loft https://example.com/flat/2"]
+    assert delivery_history(events, "owner@example.com", routine_description="Zone 1-2 loft search") == \
+        delivery_history(events, "owner@example.com", routine_description="Zone 1-2 loft search")
+    loft = delivery_history(events, "owner@example.com", routine_description="Zone 1-2 loft search")
+    assert [u["url"] for u in loft["previously_mentioned_links"]] == ["https://example.com/flat/2"]
 
 
 def test_result_must_belong_to_same_turn_and_call(tmp_path):

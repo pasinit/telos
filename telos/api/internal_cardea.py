@@ -242,12 +242,13 @@ def create_internal_app(deps: InternalApiDeps) -> FastAPI:
                                   history_path(deps.storage_root, routine.user_id, routine.agent_slug))
         raise ApiError(404, "no_mirrored_routine", "No mirrored routine for this agent")
 
-    def owned_routine(scope: AgentScope, routine_id: str | None) -> str | None:
-        """``routine_id`` when it names one of the scope agent's routines, else None (no recent runs)."""
+    def owned_routine(scope: AgentScope, routine_id: str | None) -> Routine | None:
+        """The scope agent's routine named by ``routine_id``, else None (no routine-scoped context)."""
         if not routine_id:
             return None
-        if any(r.id == routine_id and r.user_id == scope.user_id and r.agent_slug == scope.agent_slug for r in deps.routines()):
-            return routine_id
+        for r in deps.routines():
+            if r.id == routine_id and r.user_id == scope.user_id and r.agent_slug == scope.agent_slug:
+                return r
         log.warning("routine context asked for routine %s outside %s/%s", routine_id, scope.user_id, scope.agent_slug)
         return None
 
@@ -274,13 +275,16 @@ def create_internal_app(deps: InternalApiDeps) -> FastAPI:
             # Cardea gives the whole context call 30 s; disclose the gap rather than time out.
             log.warning("routine context recall for %s/%s timed out after %.0fs", scope.user_id, scope.agent_slug, deps.recall_timeout)
             recall = {"records": [], "errors": [{"error": f"memory recall timed out after {deps.recall_timeout:.0f}s"}]}
+        routine = owned_routine(scope, routine_id)
         return {
             "invocation": {"reporting_date": invocation["reporting_date"], "timezone": invocation["timezone"],
                            "slot_time": slot.isoformat() if slot else None},
-            "delivery_history": await delivery_history_block(scope.history, recipient),
+            "delivery_history": await delivery_history_block(
+                scope.history, recipient, routine_description=routine.description if routine else None),
             "ledger_summary": await asyncio.to_thread(ledger_summary_block, scope.history),
             "reserved_recall": reserved_recall_block(recall),
-            "recent_runs": await asyncio.to_thread(recent_runs_for, deps.results_fn, owned_routine(scope, routine_id), deps.recent_runs),
+            "recent_runs": await asyncio.to_thread(
+                recent_runs_for, deps.results_fn, routine.id if routine else None, deps.recent_runs),
         }
 
     @router.get("/ledger")

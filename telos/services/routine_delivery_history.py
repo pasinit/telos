@@ -1,4 +1,9 @@
-"""Bounded, agent-scoped evidence of what a recipient was actually sent."""
+"""Bounded evidence of what a recipient was actually sent.
+
+Scoped to the recipient, and — when a routine description is supplied — to a
+single routine, so an agent running several routines to one recipient does not
+surface one routine's email as another's history.
+"""
 
 import json
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -30,15 +35,20 @@ def email_links(body: str) -> list[str]:
     return sorted(links)
 
 
-def delivery_history(events: ExecutionEventRepo, recipient: str, *, max_chars: int = 24000) -> dict:
+def delivery_history(events: ExecutionEventRepo, recipient: str, *, max_chars: int = 24000,
+                     routine_description: str | None = None) -> dict:
     """Describe a limited history; absence is never proof of a new discovery.
 
     A URL may have appeared in an exclusion/correction section. It proves only
     a previous mention, not eligibility, availability or an application.
+
+    ``routine_description`` scopes the evidence to a single routine's own sends
+    (see :meth:`ExecutionEventRepo.recent_email_deliveries`); ``None`` keeps the
+    recipient-only view for callers with no routine identity.
     """
     if max_chars < 2048:
         raise ValueError("Delivery history budget must be at least 2048 characters")
-    deliveries = events.recent_email_deliveries(recipient, limit=31)
+    deliveries = events.recent_email_deliveries(recipient, limit=31, routine_description=routine_description)
     evidence = {"deliveries_checked": min(len(deliveries), 30), "older_deliveries_omitted": len(deliveries) > 30,
                 "links_truncated": False, "previously_mentioned_links": [], "latest_email": None}
     if not deliveries:

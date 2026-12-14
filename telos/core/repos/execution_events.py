@@ -59,38 +59,55 @@ class ExecutionEventRepo:
         return {"available": total > 0, "total": total, "offset": max(offset, 0),
                 "events": self.list(turn_id, offset=offset, limit=limit)}
 
-    def recent_email_deliveries(self, recipient: str, *, limit: int = 31) -> list[dict]:
+    def recent_email_deliveries(self, recipient: str, *, limit: int = 31, routine_description: str | None = None) -> list[dict]:
         """Return confirmed sends, not drafts or an assistant's claim of sending.
 
         Tool sends count even when the surrounding turn subsequently failed.
         Scheduler failure notices are not successful recap deliveries.
+
+        When ``routine_description`` is given, scope the deliveries to turns of
+        that routine only, so one agent running several routines to the same
+        recipient (same ``history.db``, same address) does not surface another
+        routine's email as this routine's history. The turns table carries no
+        routine id, but a routine run's turn stores the routine description as
+        its ``user_message`` (see :mod:`telos.cardea_ingest`), the same basis
+        the UI uses to label routine turns. ``None`` keeps the historical
+        recipient-only behaviour for callers with no routine identity.
         """
         with self._db.connect() as conn:
             rows = conn.execute("""
                 SELECT e.timestamp, e.payload_json, e.kind
                 FROM execution_events e
                 WHERE (
-                    e.kind = 'tool_call'
-                    AND json_extract(e.payload_json, '$.name') = 'send_email'
-                    AND lower(json_extract(e.payload_json, '$.input.to')) = lower(?)
-                    AND EXISTS (
-                        SELECT 1 FROM execution_events r
-                        WHERE r.turn_id = e.turn_id AND r.id > e.id
-                          AND r.kind = 'tool_result'
-                          AND json_extract(r.payload_json, '$.call_id') = json_extract(e.payload_json, '$.call_id')
-                          AND json_type(r.payload_json, '$.is_error') = 'false'
+                    (
+                        e.kind = 'tool_call'
+                        AND json_extract(e.payload_json, '$.name') = 'send_email'
+                        AND lower(json_extract(e.payload_json, '$.input.to')) = lower(?)
+                        AND EXISTS (
+                            SELECT 1 FROM execution_events r
+                            WHERE r.turn_id = e.turn_id AND r.id > e.id
+                              AND r.kind = 'tool_result'
+                              AND json_extract(r.payload_json, '$.call_id') = json_extract(e.payload_json, '$.call_id')
+                              AND json_type(r.payload_json, '$.is_error') = 'false'
+                        )
+                    ) OR (
+                        e.kind = 'email_delivery'
+                        AND lower(json_extract(e.payload_json, '$.to')) = lower(?)
+                        AND json_extract(e.payload_json, '$.status') = 'accepted_by_smtp'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM execution_events f
+                            WHERE f.turn_id = e.turn_id AND f.kind = 'turn_failed' AND f.id < e.id
+                        )
                     )
-                ) OR (
-                    e.kind = 'email_delivery'
-                    AND lower(json_extract(e.payload_json, '$.to')) = lower(?)
-                    AND json_extract(e.payload_json, '$.status') = 'accepted_by_smtp'
-                    AND NOT EXISTS (
-                        SELECT 1 FROM execution_events f
-                        WHERE f.turn_id = e.turn_id AND f.kind = 'turn_failed' AND f.id < e.id
+                )
+                AND (
+                    ? IS NULL
+                    OR EXISTS (
+                        SELECT 1 FROM turns t WHERE t.turn_id = e.turn_id AND t.user_message = ?
                     )
                 )
                 ORDER BY e.id DESC LIMIT ?
-            """, (recipient, recipient, min(max(1, limit), 100))).fetchall()
+            """, (recipient, recipient, routine_description, routine_description, min(max(1, limit), 100))).fetchall()
         deliveries = []
         for timestamp, raw, kind in rows:
             payload = json.loads(raw)

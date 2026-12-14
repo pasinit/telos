@@ -200,8 +200,8 @@ def test_scope_matches_bridge_identifiers_for_unsafe_slugs(env):
 # ── routine context ────────────────────────────────────────────────────
 
 
-def record_email(history: ConversationLog, body: str) -> None:
-    turn = history.append("daily", "Email sent", "prompt", is_routine=True)
+def record_email(history: ConversationLog, body: str, *, routine: str = "daily") -> None:
+    turn = history.append(routine, "Email sent", "prompt", is_routine=True)
     history.execution_events.append(turn, "tool_call", {
         "name": "send_email", "call_id": "send", "input": {"to": "sam@example.com", "subject": "Recap", "body": body}})
     history.execution_events.append(turn, "tool_result", {"call_id": "send", "is_error": False})
@@ -231,6 +231,32 @@ async def test_routine_context_matches_what_telos_injects(env):
                                storage_root=env.root, recall_fn=env.recall)
     await executor.execute("sam", "scout", "search")
     assert messages[0] == "search\n\n" + "\n\n".join([body["delivery_history"], body["ledger_summary"], body["reserved_recall"]])
+
+
+def test_routine_context_scopes_delivery_history_to_the_named_routine(env):
+    # One agent runs two routines to one recipient out of one history.db. The
+    # loft routine must not inherit the 2-bed routine's delivered listings
+    # (homey cross-routine contamination); recent runs are already scoped, so
+    # delivery history must agree.
+    env.routines = [
+        routine(id="r_twobed", name="2-bed", description="W1/W2 2-bed Marylebone search."),
+        routine(id="r_loft", name="Loft", description="Zone 1-2 loft/duplex search."),
+    ]
+    history = ConversationLog(env.history)
+    record_email(history, "2-bed https://listings.example/property/twobed", routine="W1/W2 2-bed Marylebone search.")
+    record_email(history, "Loft https://listings.example/property/loft", routine="Zone 1-2 loft/duplex search.")
+
+    loft = env.client.get("/internal/cardea/v1/routine-context", params={"routine_id": "r_loft"}, headers=auth()).json()
+    assert "property/loft" in loft["delivery_history"]
+    assert "property/twobed" not in loft["delivery_history"]
+
+    twobed = env.client.get("/internal/cardea/v1/routine-context", params={"routine_id": "r_twobed"}, headers=auth()).json()
+    assert "property/twobed" in twobed["delivery_history"]
+    assert "property/loft" not in twobed["delivery_history"]
+
+    # Without a routine id the caller still sees every delivery to the recipient.
+    both = env.client.get("/internal/cardea/v1/routine-context", headers=auth()).json()
+    assert "property/loft" in both["delivery_history"] and "property/twobed" in both["delivery_history"]
 
 
 def test_routine_context_for_a_fresh_agent_is_empty_text(env):
