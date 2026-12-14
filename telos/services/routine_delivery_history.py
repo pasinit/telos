@@ -45,13 +45,12 @@ def delivery_history(events: ExecutionEventRepo, recipient: str, *, max_chars: i
         return evidence
     latest = deliveries[0]
     body_limit = min(10000, max_chars // 4)
+    # The link set is the NEW-vs-previously-reported dedup signal the property agents classify on, so it
+    # must claim its budget before the (possibly verbose) latest-email body. Seed the latest_email skeleton
+    # with an empty body first so the link loop accounts for its fixed overhead, then fill the body with
+    # whatever budget survives: a chatty recent email trims its own body instead of starving link history.
     evidence["latest_email"] = {"timestamp": latest["timestamp"], "subject": latest["subject"][:300],
-                                "body": latest["body"][:body_limit], "body_truncated": len(latest["body"]) > body_limit}
-    while len(json.dumps(evidence, ensure_ascii=False)) > max_chars:
-        email = evidence["latest_email"]
-        field = "body" if len(email["body"]) >= len(email["subject"]) else "subject"
-        email[field] = email[field][:len(email[field]) // 2]
-        email["body_truncated"] = True
+                                "body": "", "body_truncated": len(latest["body"]) > 0}
     links = {}
     for email in deliveries[:30]:
         for url in email_links(email["body"]):
@@ -66,4 +65,11 @@ def delivery_history(events: ExecutionEventRepo, recipient: str, *, max_chars: i
             evidence["previously_mentioned_links"].pop()
             evidence["links_truncated"] = True
             break
+    email = evidence["latest_email"]
+    email["body"] = latest["body"][:body_limit]
+    email["body_truncated"] = len(latest["body"]) > body_limit
+    while len(json.dumps(evidence, ensure_ascii=False)) > max_chars and (email["body"] or email["subject"]):
+        field = "body" if len(email["body"]) >= len(email["subject"]) else "subject"
+        email[field] = email[field][:len(email[field]) // 2]
+        email["body_truncated"] = True
     return evidence
