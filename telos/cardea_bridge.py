@@ -104,6 +104,10 @@ MAX_ATTEMPTS_BOUNDS = (1, 3)
 MAX_TURNS_BOUNDS = (1, 200)
 MAX_TOOL_CALLS_BOUNDS = (1, 500)
 MAX_COST_USD_LIMIT = 50.0  # exclusive of 0, inclusive of this
+# Cardea fits a run's context blocks into `context_max_bytes` (default 24 KiB) and replaces a
+# block it cannot trim with an "omitted" stub. telos.routine_context (delivery history plus
+# recent runs) is ~40 KB, so the default dropped it whole; ask for Cardea's maximum.
+CONTEXT_MAX_BYTES = 65536
 REFUSALS = frozenset({400, 404, 409, 413, 422})
 TOO_LARGE = 413
 # Room left under Cardea's request cap for headers-free framing differences (httpx encodes
@@ -468,6 +472,7 @@ def plan(
         template["max_attempts"] = config.max_attempts
     if config.context:
         template["context"] = context_calls(routine, operations, recent_runs=config.recent_runs)
+        template["context_max_bytes"] = CONTEXT_MAX_BYTES
         template["grants"] += [c["operation"] for c in template["context"] if c["operation"] not in template["grants"]]
     spec = {
         "trigger_id": trigger_id(routine),
