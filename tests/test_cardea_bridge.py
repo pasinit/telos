@@ -232,6 +232,8 @@ def test_context_operations_are_gated(monkeypatch):
         {"operation": "ledger.list", "arguments": {"limit": 50}},
     ]
     assert {"telos.routine_context", "memory.briefing", "ledger.list"} <= set(spec["template"]["grants"])
+    # Routine history is ~40 KB: Cardea's 24 KiB default budget would omit it.
+    assert spec["template"]["context_max_bytes"] == 65536
     bare = trigger_spec(routine(), ["rightmove_search", "send_email"], BridgeConfig(mode="live", context=True))
     # Every Telos turn gets Recordatio's briefing, so agents without memory tools get it too.
     assert bare is not None and bare["template"]["context"] == [
