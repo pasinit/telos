@@ -28,16 +28,14 @@
 		reverse_proxy aspire:18888
 	}
 
-	# Optional private site, served by a separate `family` container attached
-	# to the telos_default network (not part of this compose project). Gated
-	# by basic auth with user "family" and FAMILY_PASSWORD_HASH (bcrypt). When
-	# the hash is missing nobody can authenticate; when the container is not
-	# running the route returns 502.
+	# Optional site, served by a separate `family` container attached to the
+	# telos_default network (not part of this compose project). It has no
+	# authentication: anyone with the URL can read and change it, so it asks
+	# search engines not to index it. When the container is not running the
+	# route returns 502.
 	redir /family /family/ 308
 	handle_path /family/* {
-		basic_auth {
-			family {$FAMILY_PASSWORD_HASH}
-		}
+		header X-Robots-Tag "noindex, nofollow"
 		reverse_proxy family:8080
 	}
 
