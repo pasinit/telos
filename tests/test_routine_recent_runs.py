@@ -1,5 +1,6 @@
 """Each routine run sees its own previous final responses: scoping, ordering, bounds, both execution paths."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -86,7 +87,7 @@ def test_long_responses_keep_their_tail_within_the_budget():
     long = "intro " * 2000 + "LEDGER: A seen, B seen."
     block = recent_runs_block([result(long, 3), result("short run", 2)], RecentRuns(chars=3000))
     assert "LEDGER: A seen, B seen." in block and RECENT_RUNS_CUT.strip() in block and "short run" in block
-    assert len(block) < 3000 + 600  # the budget plus fixed framing
+    assert len(block) < 3000 + 900  # the budget plus fixed framing (preamble + per-run date/age stamps)
 
 
 def test_oldest_runs_are_dropped_before_runs_get_too_short():
@@ -94,7 +95,33 @@ def test_oldest_runs_are_dropped_before_runs_get_too_short():
     block = recent_runs_block(runs, RecentRuns(runs=7, chars=MIN_RUN_CHARS * 3))
     kept = [day for day in range(7, 0, -1) if f"2026-10-{day:02d}" in block]
     assert kept == [7, 6, 5]
-    assert len(block) < MIN_RUN_CHARS * 3 + 800
+    assert len(block) < MIN_RUN_CHARS * 3 + 1000
+
+
+def test_block_stamps_each_run_with_its_real_age_so_a_stale_newest_run_is_not_the_last_run():
+    # A routine_results row is written only on a *successful* run, so after a stretch of
+    # failed/empty/all-deduplicated runs the newest stored response can be weeks old. The
+    # block must stamp each digest with its real age and stop presenting the newest stored
+    # run as "the last run" (it was re-reporting a 4 Nov run verbatim for days).
+    now = datetime(2026, 12, 18, 9, 0, 0, tzinfo=UTC)
+    older = RoutineResult("r1", "Found 1 flat.", "2026-11-02T07:00:00+00:00")
+    newest = RoutineResult("r1", "Found 2 flats: A, B.", "2026-11-04T07:00:00+00:00")
+    block = recent_runs_block([newest, older], RecentRuns(), now=now)
+    # The raw stamp stays, now followed by the real age relative to "today".
+    assert "2026-11-04T07:00:00+00:00 (44 days ago)" in block
+    assert "2026-11-02T07:00:00+00:00 (46 days ago)" in block
+    # The preamble no longer asserts the newest stored run is necessarily the last run.
+    assert "the newest may itself be stale" in block
+
+
+def test_block_ages_todays_run_as_today_and_tolerates_an_unparseable_stamp():
+    now = datetime(2026, 12, 18, 9, 0, 0, tzinfo=UTC)
+    fresh = RoutineResult("r1", "Fresh run.", "2026-12-18T07:00:00+00:00")
+    weird = RoutineResult("r1", "Odd stamp.", "not-a-timestamp")
+    block = recent_runs_block([fresh, weird], RecentRuns(), now=now)
+    assert "(today)" in block
+    # An unparseable timestamp is shown without a misleading age, never crashing.
+    assert "not-a-timestamp ---" in block
 
 
 @pytest.mark.parametrize("bounds", [RecentRuns(runs=0), RecentRuns(chars=0)])
@@ -203,6 +230,6 @@ def test_recent_runs_never_compete_with_the_instructions_limit():
     # routine and the whole prompt that fit before; a maximal block stays well under the cap.
     huge = [result("y" * 20000, day) for day in range(7, 0, -1)]
     block = recent_runs_block(huge, RecentRuns())
-    assert len(block) < 12000 + 1000
+    assert len(block) < 12000 + 1500
     text = compose_instructions(make_routine(), {"rightmove_search": "listings.rightmove_search"}, [], system_prompt="p" * 60000)
     assert len(text) <= _MAX_INSTRUCTIONS and "## Routine\n\nSearch listings." in text and RECENT_RUNS_BEGIN not in text
