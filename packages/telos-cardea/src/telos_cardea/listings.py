@@ -149,7 +149,10 @@ async def rightmove_search(arguments: Arguments, context: OperationContext, *, c
                            fetcher: Fetcher | None = None) -> Output:
     """Entry point ``listings.rightmove_search``: follows Rightmove's ``&index=`` pagination up to max_pages."""
     fetcher = fetcher or Fetcher(config or load_config())
-    max_pages = int(arguments.get("max_pages", 1))
+    # Default 2 (not 1): the agent reliably omits max_pages for Rightmove, and Cardea validates
+    # arguments against the descriptor without injecting its JSON-Schema default, so this fallback
+    # is the effective default on the Cardea path. Page 2 terminates immediately if short/empty.
+    max_pages = int(arguments.get("max_pages", 2))
     # "Marylebone W1" has no area page; "Marylebone" and "W1" do.
     urls = [rightmove_url(area, arguments.get("min_beds"), arguments.get("max_price"), arguments.get("for_sale", True),
                           arguments.get("max_beds")) for area in _areas(arguments["location"])]
