@@ -39,7 +39,7 @@ class RightmoveSearchInput(BaseModel):
         description="True for properties for sale (default), False for to-rent.",
     )
     max_pages: int = Field(
-        default=1,
+        default=2,
         ge=1,
         le=5,
         description="Result pages to read (about 24 cards each), following Rightmove's &index= pagination.",

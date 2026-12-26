@@ -158,6 +158,21 @@ async def test_rightmove_follows_index_pagination_and_dedupes(make_context: Make
     assert_output("listings.rightmove_search", output)
 
 
+async def test_rightmove_reads_a_second_page_by_default_when_max_pages_omitted(make_context: MakeContext) -> None:
+    # The agent reliably omits max_pages for Rightmove; Cardea does not inject the descriptor's
+    # JSON-Schema default, so the handler fallback must itself default to 2 pages (not 1).
+    base = listings.rightmove_url("Brixton")
+    page2 = listings._rightmove_page_url(base, 24)
+    fetcher = FakeFetcher({base: rightmove_page(24, start=100), page2: rightmove_page(5, start=200)})
+    args = {"location": "Brixton"}
+    assert_input("listings.rightmove_search", args)
+    output = await listings.rightmove_search(args, make_context(), fetcher=fetcher)  # type: ignore[arg-type]
+    assert fetcher.urls == [base, page2]
+    assert output["pages_visited"] == [base, page2] and output["pending_urls"] == []
+    assert output["stop_reason"] == "last_page" and len(output["listings"]) == 29
+    assert_output("listings.rightmove_search", output)
+
+
 async def test_rightmove_reports_unread_pages_when_capped_at_max_pages(make_context: MakeContext) -> None:
     base = listings.rightmove_url("Brixton")
     page2 = listings._rightmove_page_url(base, 24)
