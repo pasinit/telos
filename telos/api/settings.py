@@ -128,6 +128,13 @@ class Settings(BaseSettings):
         "telos": "/repos/telos",
         "Recordatio": "/repos/recordatio",
     }
+    # Size budget for an auto-deployed agent prompt. Each synthesizer
+    # prompt_improvement is a COMPLETE revised prompt, so the auto-deploy path
+    # only ever grows the live prompt; past this many characters the candidate
+    # is staged for manual review (pending in Settings) instead of deployed, so
+    # bloat-driven compliance drift forces a consolidation pass. Tune per
+    # deployment; 0 is treated as "no auto-deploy bound".
+    synthesizer_prompt_char_budget: int = 50_000
     # Nightly implementer (Phase 2): a third SDK session that turns the
     # synthesizer's code proposals into DRAFT pull requests (throwaway
     # clones of the repo roots; pushes nightly/* branches with
