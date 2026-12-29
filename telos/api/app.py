@@ -317,6 +317,9 @@ _synthesizer = ImprovementSynthesizer(
     # re-propose a fix already in flight — same slugs/token the implementer uses.
     repo_slugs=settings.nightly_implementer_repo_slugs,
     github_token=settings.github_token,
+    # Bound the auto-deployed agent prompt: above this size, stage for manual
+    # review instead of auto-deploying an ever-larger prompt (compliance drift).
+    max_prompt_chars=settings.synthesizer_prompt_char_budget,
 )
 
 # Nightly implementer (Phase 2, draft PRs). Built unconditionally like the

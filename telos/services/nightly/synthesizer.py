@@ -32,7 +32,7 @@ from telos.improver import CandidatePrompt
 from telos.services.nightly.analyst import NightlyAnalyst
 from telos.services.nightly.recordatio_client import RecordatioFeedbackClient
 from telos.services.nightly.store import FeedbackStore
-from telos.services.nightly.synth_schemas import ImprovementReport
+from telos.services.nightly.synth_schemas import ImprovementReport, PromptImprovement
 from telos.services.nightly.synth_tools import SynthContext, build_synth_toolset
 
 log = logging.getLogger("telos.services.nightly")
@@ -66,6 +66,9 @@ class SynthOutcome:
     staged_prompts: int
     cost_usd: float
     error: str | None
+    # Prompts that exceeded the size budget and were staged (left pending) for
+    # manual review instead of being auto-deployed. See ``_apply_prompts``.
+    staged_for_review: int = 0
 
 
 class SynthReportStore:
@@ -131,6 +134,7 @@ class ImprovementSynthesizer:
         repo_slugs: dict[str, str] | None = None,
         github_token: str = "",
         max_prompt_candidates: int = 3,
+        max_prompt_chars: int = 50_000,
     ) -> None:
         self._analyst = analyst
         self._feedback_store = feedback_store
@@ -145,6 +149,7 @@ class ImprovementSynthesizer:
         self._repo_slugs = repo_slugs or {}
         self._github_token = github_token
         self._max_prompt_candidates = max_prompt_candidates
+        self._max_prompt_chars = max_prompt_chars
 
     async def run(self, *, days: int = 7, users: list[str] | None = None) -> SynthOutcome:
         """One synthesis session; stages prompt candidates + records a report."""
@@ -177,14 +182,15 @@ class ImprovementSynthesizer:
                 )
                 return SynthOutcome(report=None, staged_prompts=0,
                                     cost_usd=outcome.cost_usd, error=reason)
-            applied = await self._apply_prompts(report)
+            applied, held = await self._apply_prompts(report)
             self._report_store.record(
                 summary=report.summary, report=report.model_dump(),
-                staged_prompts=applied, cost_usd=outcome.cost_usd,
+                staged_prompts=len(applied), cost_usd=outcome.cost_usd,
             )
-            self._send_report_email(report, applied)
-            return SynthOutcome(report=report, staged_prompts=applied,
-                                cost_usd=outcome.cost_usd, error=None)
+            self._send_report_email(report, applied, held)
+            return SynthOutcome(report=report, staged_prompts=len(applied),
+                                cost_usd=outcome.cost_usd, error=None,
+                                staged_for_review=len(held))
         finally:
             await client.aclose()
 
@@ -271,8 +277,12 @@ class ImprovementSynthesizer:
                 users.append(user_dir.name)
         return sorted(users)
 
-    async def _apply_prompts(self, report: ImprovementReport) -> int:
+    async def _apply_prompts(
+        self, report: ImprovementReport
+    ) -> tuple[list[PromptImprovement], list[PromptImprovement]]:
         """Auto-apply each prompt improvement directly to the live agent (capped).
+
+        Returns ``(applied, held_for_review)``.
 
         Chosen behaviour (2026-08-12): synthesizer prompt proposals deploy
         immediately rather than staging for manual approval. Each is still
@@ -283,8 +293,22 @@ class ImprovementSynthesizer:
         pending — the same path the improver uses above its auto-deploy
         threshold. We stage first because that path approves a pending
         candidate.
+
+        Size budget (2026-12-29): every ``PromptImprovement`` is a COMPLETE
+        revised prompt built to "keep everything that works and surgically
+        fix", so this monotonic auto-deploy only ever grows the prompt. Past a
+        point that bloat itself causes compliance drift — agents stop reliably
+        following rules the (now saturated) prompt already states verbatim.
+        When a revised prompt exceeds ``max_prompt_chars`` we STAGE it (leaving
+        it pending in Settings for the normal approve/reject flow) instead of
+        auto-deploying, and surface it in the report email so the owner can
+        review / consolidate rather than silently ship an ever-larger prompt.
+        The worker's own prompt already carries a hard cap (``worker.py``
+        ``Field(max_length=100_000)``); this bounds the auto-deployed agent
+        prompt, which had no bound at all.
         """
-        applied = 0
+        applied: list[PromptImprovement] = []
+        held: list[PromptImprovement] = []
         for pi in report.prompt_improvements[: self._max_prompt_candidates]:
             try:
                 state = await self._get_agent_state(pi.user_id, pi.slug)
@@ -298,20 +322,35 @@ class ImprovementSynthesizer:
                     rationale=f"[nightly-synthesizer] {pi.rationale}",
                     score_delta=0.0,
                 ))
+                if self._max_prompt_chars and len(pi.new_prompt) > self._max_prompt_chars:
+                    # Over budget: leave the candidate staged (pending) for
+                    # manual review instead of auto-deploying an oversized prompt.
+                    held.append(pi)
+                    log.warning(
+                        "synthesizer: prompt for %s/%s is %d chars (> budget %d) — "
+                        "staged for manual review, NOT auto-deployed",
+                        pi.user_id, pi.slug, len(pi.new_prompt), self._max_prompt_chars,
+                    )
+                    continue
                 state.approve_candidate()  # deploy immediately to the live agent
-                applied += 1
+                applied.append(pi)
                 log.info("synthesizer: auto-applied prompt for %s/%s (sha %s)", pi.user_id, pi.slug, sha)
             except Exception:
                 log.exception("synthesizer: auto-applying prompt for %s/%s failed",
                               pi.user_id, pi.slug)
-        return applied
+        return applied, held
 
     def _settings_link(self, slug: str, label: str) -> str:
         base = self._base_url.rstrip("/") if self._base_url else ""
         href = f"{base}/agents/{slug}" if base else f"/agents/{slug}"
         return f'<a href="{href}">{label}</a>'
 
-    def _send_report_email(self, report: ImprovementReport, applied: int) -> None:
+    def _send_report_email(
+        self,
+        report: ImprovementReport,
+        applied: list[PromptImprovement],
+        held: list[PromptImprovement],
+    ) -> None:
         """Scannable digest: the summary + one-line titles + where to act.
 
         Deliberately terse — the full proposal bodies live where they are
@@ -322,14 +361,24 @@ class ImprovementSynthesizer:
             return
         try:
             lines = ["<h2>Nightly improvement proposals</h2>", f"<p>{report.summary}</p>"]
-            if report.prompt_improvements:
+            if applied:
                 links = ", ".join(
                     self._settings_link(pi.slug, f"{pi.user_id}/{pi.slug}")
-                    for pi in report.prompt_improvements
+                    for pi in applied
                 )
                 lines.append(
-                    f"<p><strong>{applied} prompt(s) auto-applied</strong> — "
+                    f"<p><strong>{len(applied)} prompt(s) auto-applied</strong> — "
                     f"review or roll back in Settings: {links}</p>"
+                )
+            if held:
+                links = ", ".join(
+                    self._settings_link(pi.slug, f"{pi.user_id}/{pi.slug}")
+                    for pi in held
+                )
+                lines.append(
+                    f"<p><strong>{len(held)} prompt(s) held for manual review</strong> — "
+                    f"exceeded the {self._max_prompt_chars}-char size budget and were staged "
+                    f"(NOT deployed); approve or consolidate in Settings: {links}</p>"
                 )
             if report.code_improvements:
                 lines.append(

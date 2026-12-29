@@ -189,6 +189,32 @@ async def test_synthesizer_invalid_structured_output_is_a_no_op(env) -> None:
     assert emails == []
 
 
+async def test_synthesizer_holds_oversized_prompt_for_review(env) -> None:
+    """A revised prompt above the size budget is STAGED (left pending for the
+    normal approve/reject flow) instead of auto-deployed, so unbounded prompt
+    growth cannot silently saturate the live prompt. Regression for the
+    bloat-driven compliance drift (jobber ~76KB)."""
+    make_synth, states, reports, emails = env
+    pi = REPORT["prompt_improvements"][0]
+    oversized = {**REPORT, "prompt_improvements": [{**pi, "new_prompt": "X" * 200_000}]}
+    synth = make_synth(_ScriptedAnalyst(report=oversized, exercise_repo=False))
+
+    outcome = await synth.run()
+
+    st = states[("dana", "jobber")]
+    # Staged for review (pending in Settings) but NOT deployed to the live agent.
+    assert len(st.approval.staged) == 1
+    assert st.applied == 0
+    assert outcome.staged_prompts == 0
+    assert outcome.staged_for_review == 1
+    # Report row reflects nothing auto-applied.
+    assert reports.list_reports()[0]["staged_prompts"] == 0
+    # Owner email flags it as held for manual review, not auto-applied.
+    _to, _subj, body = emails[0]
+    assert "held for manual review" in body
+    assert "auto-applied" not in body
+
+
 async def test_synthesizer_caps_and_skips_unknown_agents(env) -> None:
     make_synth, states, reports, emails = env
     pi = REPORT["prompt_improvements"][0]
